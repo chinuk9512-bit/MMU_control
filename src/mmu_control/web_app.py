@@ -875,6 +875,7 @@ def _render_automation_editor(st: Any, scenario: AutomationScenario | None) -> N
             "Steps (one command per line)",
             "\n".join(step.command for step in scenario.steps) if scenario else "",
             height=160,
+            help="Use <ENTER> on its own line to send Enter alone.",
         )
         existing_steps = scenario.steps if scenario else []
         enabled_values = [

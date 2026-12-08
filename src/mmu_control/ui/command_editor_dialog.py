@@ -47,7 +47,7 @@ class CommandEditorDialog(QDialog):
         for path in folder_paths or []:
             self.parent_folder_input.addItem(path, path)
         self.commands_input = QPlainTextEdit(self)
-        self.commands_input.setPlaceholderText("Enter one shell command per line. Each command can be selected and run separately.")
+        self.commands_input.setPlaceholderText("Enter one shell command per line. Blank lines send Enter.")
 
         if command_set is not None:
             self.name_input.setText(command_set.name)
@@ -83,7 +83,7 @@ class CommandEditorDialog(QDialog):
         return CommandSet(
             name=self.name_input.text().strip(),
             description=self.description_input.text().strip(),
-            commands=self.commands_input.toPlainText().strip(),
+            commands=self.commands_input.toPlainText(),
             parent_path=str(self.parent_folder_input.currentData() or ""),
         )
 
