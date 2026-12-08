@@ -255,6 +255,48 @@ class MainWindowTest(unittest.TestCase):
         self.addCleanup(window.close)
         return window
 
+    def test_terminal_ssh_reuses_configured_port_and_password(self) -> None:
+        manager = FakeSSHManager()
+        window = self.create_window(ssh_manager=manager)
+        window.ssh_host_input.setText("server")
+        window.ssh_port_input.setValue(2222)
+        window.ssh_username_input.setText("user")
+        window.ssh_password_input.setText("saved-password")
+
+        window.terminal_widget.commandSubmitted.emit("ssh user@server")
+
+        self.assertEqual(manager.connected_settings, SSHSettings("server", 2222, "user", "saved-password"))
+        self.assertTrue(window.disconnect_button.isEnabled())
+        window.terminal_widget.commandSubmitted.emit("ssh another@second-server")
+        self.assertEqual(manager.shell.sent, ["ssh another@second-server"])
+
+    def test_terminal_ssh_prompts_for_other_endpoint_without_changing_form(self) -> None:
+        manager = FakeSSHManager()
+        window = self.create_window(ssh_manager=manager)
+        window.ssh_host_input.setText("server")
+        window.ssh_username_input.setText("user")
+        window.ssh_password_input.setText("saved-password")
+
+        with patch("mmu_control.ui.main_window.QInputDialog.getText", return_value=("", False)):
+            window.terminal_widget.commandSubmitted.emit("ssh user@other-server")
+        self.assertIsNone(manager.connected_settings)
+
+        with patch("mmu_control.ui.main_window.QInputDialog.getText", return_value=("entered", True)) as prompt:
+            window.terminal_widget.commandSubmitted.emit("ssh -p 2200 user@server")
+        self.assertEqual(prompt.call_args.args[3], QLineEdit.EchoMode.Password)
+        self.assertEqual(manager.connected_settings, SSHSettings("server", 2200, "user", "entered"))
+        self.assertEqual(window.ssh_port_input.value(), 22)
+        self.assertEqual(window.ssh_password_input.text(), "saved-password")
+
+    def test_invalid_terminal_ssh_does_not_start_a_local_process(self) -> None:
+        window = self.create_window()
+        with patch("mmu_control.ui.main_window.subprocess.run") as process:
+            window.terminal_widget.commandSubmitted.emit("ssh -J jump user@server")
+            window.terminal_widget.commandSubmitted.emit("ssh -p 65536 user@server")
+        process.assert_not_called()
+        self.assertIn("Usage: ssh [-p port] user@host", window.terminal_widget.toPlainText())
+        self.assertIn("SSH port must be between 1 and 65535.", window.terminal_widget.toPlainText())
+
     def test_main_window_initial_state(self) -> None:
         """Main window exposes the expected Task 2 controls."""
         window = self.create_window()

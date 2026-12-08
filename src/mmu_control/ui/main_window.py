@@ -523,6 +523,7 @@ class MainWindow(QMainWindow):
         self._automation_progress: dict[str, AutomationProgressSnapshot] = {}
         self._automation_file_check_due = 0.0
         self._shell: InteractiveShell | None = None
+        self._ssh_connecting = False
         self._sftp_shell: InteractiveShell | None = None
         self._pending_echo: str | None = None
         self._echo_buffer = ""
@@ -781,9 +782,13 @@ class MainWindow(QMainWindow):
             self.terminal_widget.write_output(f"Configuration error: {exc}")
 
     def _connect_ssh(self) -> None:
+        self._start_ssh_connection(self._ssh_settings())
+
+    def _start_ssh_connection(self, settings: SSHSettings) -> None:
+        if self._ssh_connecting:
+            return
         self.statusBar().showMessage("Connecting...")
         self._set_connection_busy(True)
-        settings = self._ssh_settings()
         self._task_runner.submit(
             lambda: self._connect_and_open(settings),
             self._connection_ready,
@@ -803,6 +808,7 @@ class MainWindow(QMainWindow):
         self._activate_shell(shell)
 
     def _set_connection_busy(self, busy: bool) -> None:
+        self._ssh_connecting = busy
         self.connect_button.setEnabled(not busy and self._shell is None)
         self.disconnect_button.setEnabled(not busy and self._shell is not None)
 
@@ -846,6 +852,9 @@ class MainWindow(QMainWindow):
 
     def _send_terminal_command(self, command: str) -> None:
         if self._shell is None or not self._shell.is_open:
+            if re.match(r"^ssh(?:\s|$)", command.strip(), re.IGNORECASE):
+                self._connect_ssh_from_terminal(command.strip())
+                return
             self._run_local_terminal_command(command)
             return
         if command.strip().lower() in {"clear", "cls"}:
@@ -859,6 +868,41 @@ class MainWindow(QMainWindow):
             self._echo_buffer = ""
         except Exception as exc:
             self._show_connection_error(exc)
+
+    def _connect_ssh_from_terminal(self, command: str) -> None:
+        if self._ssh_connecting:
+            self.terminal_widget.write_output("SSH connection already in progress.")
+            return
+
+        match = re.fullmatch(
+            r"ssh\s+(?:-p\s+([0-9]{1,5})\s+)?([^\s@]+)@([^\s@]+)",
+            command,
+            re.IGNORECASE,
+        )
+        if match is None:
+            self.terminal_widget.write_output("Usage: ssh [-p port] user@host")
+            return
+        port_text, username, host = match.groups()
+        configured = self._ssh_settings()
+        same_host = host.casefold() == configured.host.casefold()
+        port = configured.port if same_host else 22
+        if port_text:
+            port = int(port_text)
+        if not 1 <= port <= 65535:
+            self.terminal_widget.write_output("SSH port must be between 1 and 65535.")
+            return
+
+        password = ""
+        if same_host and port == configured.port and username == configured.username:
+            password = configured.password
+        if not password:
+            password, accepted = QInputDialog.getText(
+                self, "SSH password", f"Password for {username}@{host}",
+                QLineEdit.EchoMode.Password,
+            )
+            if not accepted:
+                return
+        self._start_ssh_connection(SSHSettings(host, port, username, password))
 
     def _send_terminal_raw(self, text: str) -> None:
         if self._shell is None or not self._shell.is_open:
@@ -2789,8 +2833,7 @@ class MainWindow(QMainWindow):
 
     def _set_disconnected_state(self, status_message: str) -> None:
         self.terminal_widget.set_prompt(self._local_prompt())
-        self.connect_button.setEnabled(True)
-        self.disconnect_button.setEnabled(False)
+        self._set_connection_busy(False)
         self.open_sftp_button.setEnabled(False)
         self.refresh_usb_button.setEnabled(False)
         self.open_minicom_button.setEnabled(False)
