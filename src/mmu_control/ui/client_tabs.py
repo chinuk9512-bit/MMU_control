@@ -20,6 +20,26 @@ from mmu_control.storage.variable_store import VariableStore
 from mmu_control.ui.main_window import MainWindow
 
 
+CLIENT_TAB_STYLE = """
+QTabBar#clientTabBar::tab {
+    background-color: #343943;
+    color: #d5dae2;
+    border: 1px solid #626a76;
+    border-bottom: 3px solid #626a76;
+    border-top-left-radius: 5px;
+    border-top-right-radius: 5px;
+    margin-right: 2px;
+    padding: 6px 10px;
+}
+QTabBar#clientTabBar::tab:selected {
+    background-color: #205ca3;
+    color: #ffffff;
+    border-color: #4789d4;
+    border-bottom-color: #a3d6ff;
+}
+"""
+
+
 class ClientTabsWindow(QMainWindow):
     """Host complete, independent client sessions in movable, closable tabs."""
 
@@ -37,6 +57,8 @@ class ClientTabsWindow(QMainWindow):
         self.resize(1840, 950)
         self.setMinimumSize(1196, 600)
         self.client_tabs = QTabWidget(self)
+        self.client_tabs.tabBar().setObjectName("clientTabBar")
+        self.client_tabs.tabBar().setStyleSheet(CLIENT_TAB_STYLE)
         self.client_tabs.setMovable(True)
         self.client_tabs.setTabsClosable(True)
         self.setCentralWidget(self.client_tabs)
@@ -142,6 +164,7 @@ class ClientTabsWindow(QMainWindow):
             # Definitions and user variables are shared; executions remain independent.
             session = self.client_tabs.widget(index)
             session.refresh_shared_definitions()
+        self._refresh_status()
         self._save_tabs()
 
     @staticmethod
@@ -174,7 +197,10 @@ class ClientTabsWindow(QMainWindow):
             )))
         current = self.client_tabs.currentWidget()
         if current is not None:
-            self.setWindowTitle(f"MMU Control — {self._client_label(current)}")
+            name = current.property("client_name")
+            current.client_device_label.setText(f"Device: {name}")
+            current.client_device_label.show()
+            self.setWindowTitle(f"MMU Control — {name}")
 
     def _restore_tabs(self) -> None:
         try:
