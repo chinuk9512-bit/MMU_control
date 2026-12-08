@@ -177,25 +177,6 @@ def test_last_tab_can_be_closed_and_replaced(window):
     assert window.client_tabs.widget(0).property("client_id") != old_id
 
 
-def test_device_label_tracks_selected_client_and_name_changes(window, app):
-    window.show()
-    first = window.client_tabs.currentWidget()
-    assert first.client_device_label.text() == "Device: Client 1"
-    first.board_ip_input.setText("192.0.2.10")
-    assert first.client_device_label.text() == "Device: 192.0.2.10"
-
-    second = window.add_client("Board B")
-    app.processEvents()
-    assert second.client_device_label.isVisible()
-    assert second.client_device_label.text() == "Device: Board B"
-    assert not first.client_device_label.isVisible()
-
-    window.client_tabs.setCurrentWidget(first)
-    first.board_name_input.setText("<Board A>")
-    assert first.client_device_label.isVisible()
-    assert first.client_device_label.text() == "Device: <Board A>"
-
-
 def test_invalid_manifest_is_preserved_and_cannot_escape_data_directory(tmp_path, app):
     path = tmp_path / "client_tabs.json"
     raw = json.dumps({"clients": [{"id": "../../escape", "name": "bad"}]})

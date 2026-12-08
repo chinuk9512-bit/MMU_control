@@ -164,7 +164,6 @@ class ClientTabsWindow(QMainWindow):
             # Definitions and user variables are shared; executions remain independent.
             session = self.client_tabs.widget(index)
             session.refresh_shared_definitions()
-        self._refresh_status()
         self._save_tabs()
 
     @staticmethod
@@ -197,10 +196,7 @@ class ClientTabsWindow(QMainWindow):
             )))
         current = self.client_tabs.currentWidget()
         if current is not None:
-            name = current.property("client_name")
-            current.client_device_label.setText(f"Device: {name}")
-            current.client_device_label.show()
-            self.setWindowTitle(f"MMU Control — {name}")
+            self.setWindowTitle(f"MMU Control — {self._client_label(current)}")
 
     def _restore_tabs(self) -> None:
         try:
