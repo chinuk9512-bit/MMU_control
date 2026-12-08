@@ -42,6 +42,7 @@ from mmu_control.models.settings import (
 from mmu_control.storage.command_set_store import CommandSetStore
 from mmu_control.storage.automation_store import AutomationStore
 from mmu_control.ui.automation_editor_dialog import AutomationEditorDialog
+from mmu_control.ui.command_editor_dialog import CommandEditorDialog
 from mmu_control.ui.main_window import MainWindow
 from mmu_control.ui.theme import TERMINAL_FOREGROUND, apply_dark_theme
 
@@ -650,16 +651,20 @@ class MainWindowTest(unittest.TestCase):
             command_set = CommandSet(
                 name="diagnostics",
                 description="Collect status",
-                commands="pwd\nuname -a",
+                commands="\npwd\n\nuname -a\n",
             )
 
-            window._save_command_set(command_set)
+            dialog = CommandEditorDialog(command_set, parent=window)
+            dialog.accept()
+            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+            window._save_command_set(dialog.command_set())
+            self.assertEqual(store.load().command_sets["diagnostics"].commands, command_set.commands)
 
             self.assertEqual(window.command_set_list.count(), 1)
             self.assertEqual(window.command_set_list.currentItem().text(), "diagnostics")
             self.assertTrue(window.edit_command_button.isEnabled())
             self.assertIn("Collect status", window.command_set_details_label.text())
-            self.assertEqual(window.command_set_output.toPlainText(), "pwd\nuname -a")
+            self.assertEqual(window.command_set_output.toPlainText(), "\npwd\n\nuname -a\n")
 
             window.ssh_host_input.setText("server")
             window.ssh_username_input.setText("user")
@@ -667,7 +672,7 @@ class MainWindowTest(unittest.TestCase):
             self.assertTrue(window.run_command_set_button.isEnabled())
             window._run_command_set()
 
-            self.assertEqual(manager.shell.sent, ["pwd", "uname -a"])
+            self.assertEqual(manager.shell.sent, ["", "pwd", "", "uname -a", ""])
 
     def test_run_line_sends_physical_lines_in_order_and_advances_cursor(self) -> None:
         """Run Line sends one physical line per click and stops at document end."""
@@ -905,18 +910,21 @@ class MainWindowTest(unittest.TestCase):
     def test_same_automation_scenario_runs_on_ssh_and_minicom_consoles(self) -> None:
         manager = FakeSSHManager()
         store = AutomationStore(Path(self.temp_dir.name) / "automation.json")
-        scenario = AutomationScenario(name="portable", steps=[AutomationStep("run", "status")])
+        scenario = AutomationScenario(name="portable", steps=[
+            AutomationStep("run", "status"),
+            AutomationStep("press Enter", "<ENTER>"),
+        ])
         store.upsert(scenario)
         window = self.create_window(ssh_manager=manager, automation_store=store)
         window._activate_shell(manager.shell)
 
         window._run_automation_scenario()
-        self.assertEqual(manager.shell.sent, ["status"])
+        self.assertEqual(manager.shell.sent, ["status", ""])
         self.assertIn("Console: SSH shell", window.automation_output.toPlainText())
 
         window._minicom_session_active = True
         window._run_automation_scenario()
-        self.assertEqual(manager.shell.sent, ["status", "status"])
+        self.assertEqual(manager.shell.sent, ["status", "", "status", ""])
         self.assertIn("Console: Minicom", window.automation_output.toPlainText())
 
     def test_run_automation_reports_when_no_console_is_active(self) -> None:
@@ -1089,6 +1097,18 @@ class MainWindowTest(unittest.TestCase):
         self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
         self.assertEqual(step.completion_value, "")
         self.assertEqual(step.file_path, "")
+
+    def test_scenario_step_preserves_first_and_last_blank_lines(self) -> None:
+        dialog = self._automation_editor_dialog(CompletionType.NONE)
+        command = "\nstatus\n"
+        dialog.command_input.setPlainText(command)
+        dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+
+        scenario = dialog.scenario()
+        store = AutomationStore(Path(self.temp_dir.name) / "automation.json")
+        store.upsert(scenario)
+        self.assertEqual(store.load().scenarios[scenario.name].steps[0].command, command)
 
     def test_automation_editor_saves_delay_condition_without_value_or_file_path(self) -> None:
         """Delay steps discard irrelevant completion values and paths."""

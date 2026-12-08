@@ -2115,7 +2115,11 @@ class MainWindow(QMainWindow):
 
     @staticmethod
     def _commands_in(command_set: CommandSet) -> list[str]:
-        return [command.strip() for command in command_set.commands.splitlines() if command.strip()]
+        if not command_set.commands:
+            return []
+        # Match the editor's physical lines, including an empty final block.
+        commands = command_set.commands.replace("\r\n", "\n").replace("\r", "\n")
+        return [command.strip() for command in commands.split("\n")]
 
     def _load_automation_scenarios(self) -> None:
         """Load persisted automation scenarios without preventing app startup."""

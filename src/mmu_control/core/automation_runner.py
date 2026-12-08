@@ -244,7 +244,8 @@ class AutomationRunner:
         self._deadline = time.monotonic() + step.timeout_seconds
         self._message = f"Running step {self._step_index + 1}: {step.name or step.command}"
         try:
-            self._send_line(self._resolve_command(step.command))
+            command = "" if step.command.strip() == "<ENTER>" else self._resolve_command(step.command)
+            self._send_line(command)
         except Exception as exc:
             self.fail_current_step(f"Could not send command: {exc}")
             return

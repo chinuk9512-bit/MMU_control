@@ -124,7 +124,7 @@ class AutomationEditorDialog(QDialog):
         self.step_name_input = QLineEdit(self)
         self.command_input = QPlainTextEdit(self)
         self.command_input.setMinimumHeight(self.COMMAND_MINIMUM_HEIGHT)
-        self.command_input.setPlaceholderText("Command to send to the currently active console")
+        self.command_input.setPlaceholderText("Command to send to the active console. Use <ENTER> to send Enter alone.")
         self.start_type_input = CompletionTypeComboBox(self)
         self.condition_type_input = CompletionTypeComboBox(self)
         for completion_type, label in (
@@ -332,7 +332,7 @@ class AutomationEditorDialog(QDialog):
         completion_value, file_path = self._condition_inputs(completion_type, self.condition_value_input, self.file_path_input)
         self._steps[self._current_index] = AutomationStep(
             name=self.step_name_input.text().strip(),
-            command=self.command_input.toPlainText().strip(),
+            command=self.command_input.toPlainText(),
             completion_type=completion_type,
             completion_value=completion_value,
             file_path=file_path,
