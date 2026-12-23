@@ -674,6 +674,42 @@ class MainWindowTest(unittest.TestCase):
 
             self.assertEqual(manager.shell.sent, ["", "pwd", "", "uname -a", ""])
 
+    def test_adding_commands_and_scenarios_reveals_only_the_target_path(self) -> None:
+        command_store = CommandSetStore(Path(self.temp_dir.name) / "commands.json")
+        scenario_store = AutomationStore(Path(self.temp_dir.name) / "scenarios.json")
+        for store in (command_store, scenario_store):
+            store.create_folder("Closed")
+            store.create_folder("Nested", "Closed")
+            store.create_folder("Other", "Closed")
+            store.create_folder("Open")
+        window = self.create_window(command_set_store=command_store, automation_store=scenario_store)
+
+        for tree, add_item in (
+            (window.command_set_list, lambda: window._save_command_set(
+                CommandSet(name="Added", commands="pwd", parent_path="Closed/Nested")
+            )),
+            (window.automation_list, lambda: window._save_automation_scenario(
+                AutomationScenario(name="Added", parent_path="Closed/Nested")
+            )),
+        ):
+            closed = tree.topLevelItem(0)
+            closed.setExpanded(False)
+            closed.child(0).setExpanded(False)
+            closed.child(1).setExpanded(False)
+            tree.topLevelItem(1).setExpanded(True)
+
+            add_item()
+            self.app.processEvents()
+
+            closed = tree.topLevelItem(0)
+            self.assertTrue(closed.isExpanded())
+            self.assertTrue(closed.child(0).isExpanded())
+            self.assertFalse(closed.child(1).isExpanded())
+            added = closed.child(0).child(0)
+            self.assertEqual(added.text(0), "Added")
+            self.assertEqual(tree.currentItem(), added)
+            self.assertTrue(tree.topLevelItem(1).isExpanded())
+
     def test_run_line_sends_physical_lines_in_order_and_advances_cursor(self) -> None:
         """Run Line sends one physical line per click and stops at document end."""
         manager = FakeSSHManager()
