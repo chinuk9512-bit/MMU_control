@@ -12,7 +12,7 @@ import time
 from collections import deque
 from dataclasses import dataclass
 
-from PySide6.QtCore import QEvent, QObject, QByteArray, QMimeData, QPoint, QProcess, QRegularExpression, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QByteArray, QMimeData, QPoint, QRegularExpression, QTimer, Qt, Signal
 from PySide6.QtGui import (
     QColor,
     QCloseEvent,
@@ -70,7 +70,7 @@ from mmu_control.core.interactive_shell import InteractiveShell
 from mmu_control.core.minicom_manager import MinicomError, MinicomManager
 from mmu_control.core.power_supply_manager import PowerSupplyCommandError, PowerSupplyManager
 from mmu_control.core.sftp_manager import SFTPError, SFTPManager
-from mmu_control.core.ssh_manager import SSHManager
+from mmu_control.core.ssh_manager import SSHHostKeyConfirmation, SSHManager
 from mmu_control.core.terminal_sequences import TerminalStreamFilter
 from mmu_control.core.variable_resolver import MissingVariablesError, VariableResolutionError, VariableResolver
 from mmu_control.models.command_set import CommandFolder, CommandSet
@@ -547,7 +547,9 @@ class MainWindow(QMainWindow):
         self._mmu_ssh_session_active = False
         self._mmu_ssh_auth_pending = False
         self._mmu_ssh_prompt_buffer = ""
-        self._local_process: QProcess | None = None
+        self._direct_mmu_manager: SSHManager | None = None
+        self._direct_mmu_shell: InteractiveShell | None = None
+        self._approved_mmu_host_keys: dict[tuple[str, int], SSHHostKeyConfirmation] = {}
         self._interactive_program = ""
         self._local_cwd = os.getcwd()
         self._server_sftp_directory = os.path.expanduser("~")
@@ -562,6 +564,9 @@ class MainWindow(QMainWindow):
         self._shell_timer = QTimer(self)
         self._shell_timer.setInterval(50)
         self._shell_timer.timeout.connect(self._poll_shell)
+        self._direct_mmu_timer = QTimer(self)
+        self._direct_mmu_timer.setInterval(self._shell_timer.interval())
+        self._direct_mmu_timer.timeout.connect(self._poll_direct_mmu_shell)
         self._sftp_timer = QTimer(self)
         self._sftp_timer.setInterval(50)
         self._sftp_timer.timeout.connect(self._poll_sftp_shell)
@@ -785,7 +790,7 @@ class MainWindow(QMainWindow):
         self._start_ssh_connection(self._ssh_settings())
 
     def _start_ssh_connection(self, settings: SSHSettings) -> None:
-        if self._ssh_connecting:
+        if self._ssh_connecting or self._direct_mmu_manager is not None:
             return
         self.statusBar().showMessage("Connecting...")
         self._set_connection_busy(True)
@@ -906,7 +911,11 @@ class MainWindow(QMainWindow):
 
     def _send_terminal_raw(self, text: str) -> None:
         if self._shell is None or not self._shell.is_open:
-            self._write_local_process_input(text)
+            if self._direct_mmu_shell is not None:
+                try:
+                    self._direct_mmu_shell.send(text)
+                except Exception as exc:
+                    self._direct_mmu_failed(exc)
             return
         try:
             self._shell.send(text)
@@ -1633,11 +1642,14 @@ class MainWindow(QMainWindow):
         )
 
     def _connect_mmu_ssh(self) -> None:
+        if self._ssh_connecting or self._direct_mmu_manager is not None:
+            return
         try:
-            command = self._build_mmu_ssh_command(self._board_settings())
+            board = self._board_settings()
             if self._shell is None or not self._shell.is_open:
-                self._start_local_mmu_ssh(command)
+                self._start_direct_mmu_ssh(self._mmu_ssh_settings(board))
                 return
+            command = self._build_mmu_ssh_command(board)
             known_hosts_cleanup_command = SFTPManager.KNOWN_HOSTS_CLEANUP_COMMAND
             self.terminal_widget.write_output(f"$ {known_hosts_cleanup_command}")
             self._shell.send_line(known_hosts_cleanup_command)
@@ -1662,60 +1674,81 @@ class MainWindow(QMainWindow):
         self.board_status_label.setText("MMU: SSH connecting")
         self.statusBar().showMessage("Opening MMU SSH session...")
 
-    def _start_local_mmu_ssh(self, command: str) -> None:
-        """Start a direct Client SSH session from the local Windows PC."""
-        self._close_local_process()
-        process = QProcess(self)
-        process.setProcessChannelMode(QProcess.ProcessChannelMode.MergedChannels)
-        process.readyReadStandardOutput.connect(self._read_local_process_output)
-        process.errorOccurred.connect(self._handle_local_process_error)
-        process.finished.connect(self._handle_local_mmu_ssh_finished)
-        self._local_process = process
-        self.terminal_widget.write_output(f"$ {command}")
-        self.terminal_widget.set_interactive_mode(True)
-        self._interactive_program = "ssh"
-        self._mmu_ssh_session_active = True
+    def _start_direct_mmu_ssh(self, settings: SSHSettings) -> None:
+        manager = SSHManager()
+        endpoint = (settings.host, settings.port)
+        approved_key = self._approved_mmu_host_keys.get(endpoint)
+        self._direct_mmu_manager = manager
+        self.connect_button.setEnabled(False)
         self.mmu_ssh_connect_button.setEnabled(False)
-        self.mmu_ssh_disconnect_button.setEnabled(True)
         self.board_status_label.setText("MMU: local SSH connecting")
         self.statusBar().showMessage("Opening local SSH session...")
-        parts = shlex.split(command)
-        process.start(parts[0], parts[1:])
 
-    def _read_local_process_output(self) -> None:
-        """Render output from the local direct SSH process."""
-        if self._local_process is None:
-            return
-        output = bytes(self._local_process.readAllStandardOutput()).decode("utf-8", errors="replace")
-        if output:
-            self._queue_terminal_output(output)
+        def connect() -> InteractiveShell:
+            manager.connect(
+                settings,
+                bound_session_timeouts=True,
+                confirm_unknown_hosts=True,
+                approved_host_key=approved_key,
+            )
+            return manager.open_shell()
 
-    def _write_local_process_input(self, text: str) -> None:
-        """Forward raw terminal input to an active local direct SSH process."""
-        if self._local_process is None or self._local_process.state() == QProcess.ProcessState.NotRunning:
-            return
-        self._local_process.write(text.encode("utf-8"))
+        def failed(error: Exception) -> None:
+            if isinstance(error, SSHHostKeyConfirmation):
+                answer = QMessageBox.question(
+                    self, "Confirm Client SSH host key",
+                    f"Trust the SSH host key for {error.hostname}?\n\n"
+                    f"{error.key.get_name()} {error.key.fingerprint}",
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                    QMessageBox.StandardButton.No,
+                )
+                if answer == QMessageBox.StandardButton.Yes:
+                    self._approved_mmu_host_keys[endpoint] = error
+                    self._close_direct_mmu_ssh()
+                    self._start_direct_mmu_ssh(settings)
+                    return
+            self._direct_mmu_failed(error)
 
-    def _handle_local_process_error(self, _error: QProcess.ProcessError) -> None:
-        if self._local_process is None or not self._mmu_ssh_session_active:
-            return
-        self.terminal_widget.write_output(f"Local SSH error: {self._local_process.errorString()}")
-        if self._local_process.state() == QProcess.ProcessState.NotRunning:
-            self._handle_local_mmu_ssh_finished(1, QProcess.ExitStatus.CrashExit)
+        self._task_runner.submit(connect, self._direct_mmu_ready, failed)
 
-    def _handle_local_mmu_ssh_finished(self, _exit_code: int, _exit_status: QProcess.ExitStatus) -> None:
-        if not self._mmu_ssh_session_active:
+    def _direct_mmu_ready(self, shell: InteractiveShell) -> None:
+        self._direct_mmu_shell = shell
+        self.mmu_ssh_disconnect_button.setEnabled(True)
+        self.terminal_widget.set_prompt("")
+        self.terminal_widget.set_interactive_mode(True)
+        self.board_status_label.setText("MMU: local SSH connected")
+        self.statusBar().showMessage("Local SSH connected")
+        self._direct_mmu_timer.start()
+        self._poll_direct_mmu_shell()
+
+    def _poll_direct_mmu_shell(self) -> None:
+        shell = self._direct_mmu_shell
+        if shell is None:
             return
-        self._read_local_process_output()
-        self._mmu_ssh_session_active = False
-        self._local_process = None
+        if not shell.is_open:
+            self._finish_direct_mmu_ssh("disconnected")
+            return
+        try:
+            self._queue_terminal_output(shell.read_available())
+        except Exception as exc:
+            self._direct_mmu_failed(exc)
+
+    def _direct_mmu_failed(self, error: Exception) -> None:
+        self.terminal_widget.write_output(f"Local SSH error: {error}")
+        self._finish_direct_mmu_ssh("failed")
+
+    def _finish_direct_mmu_ssh(self, status: str) -> None:
+        self._close_direct_mmu_ssh()
         self._leave_interactive_mode()
-        self.mmu_ssh_connect_button.setEnabled(self._shell is None or not self._shell.is_open)
+        self.terminal_widget.set_prompt(self._local_prompt())
+        self._set_connection_busy(False)
+        self.mmu_ssh_connect_button.setEnabled(True)
         self.mmu_ssh_disconnect_button.setEnabled(False)
-        self.board_status_label.setText("MMU: local SSH disconnected")
-        self.statusBar().showMessage("Local SSH session closed")
+        self.board_status_label.setText(f"MMU: local SSH {status}")
+        self.statusBar().showMessage(f"Local SSH {status}")
 
-    def _build_mmu_ssh_command(self, settings: BoardSettings) -> str:
+    @staticmethod
+    def _mmu_ssh_settings(settings: BoardSettings) -> SSHSettings:
         if not settings.ip_address.strip():
             raise ValueError("MMU IP address is required.")
         if not settings.username.strip():
@@ -1726,12 +1759,11 @@ class MainWindow(QMainWindow):
         interface = settings.interface.strip()
         if ":" in destination and interface and "%" not in destination:
             destination = f"{destination}%{interface}"
-        command = [
-            "ssh",
-            f"{settings.username.strip()}@{destination}",
-            "-p",
-            str(settings.ssh_port),
-        ]
+        return SSHSettings(destination, settings.ssh_port, settings.username.strip(), settings.password)
+
+    def _build_mmu_ssh_command(self, settings: BoardSettings) -> str:
+        ssh = self._mmu_ssh_settings(settings)
+        command = ["ssh", f"{ssh.username}@{ssh.host}", "-p", str(ssh.port)]
         return " ".join(shlex.quote(part) for part in command)
 
     def _handle_mmu_ssh_auth(self, output: str) -> None:
@@ -1779,8 +1811,9 @@ class MainWindow(QMainWindow):
     def _disconnect_mmu_ssh(self) -> None:
         if self._shell is not None and self._shell.is_open and self._mmu_ssh_session_active:
             self._shell.send_line("exit")
-        elif self._local_process is not None:
-            self._close_local_process()
+        elif self._direct_mmu_shell is not None:
+            self._finish_direct_mmu_ssh("disconnected")
+            return
         self._mmu_ssh_session_active = False
         self._mmu_ssh_auth_pending = False
         self._mmu_ssh_prompt_buffer = ""
@@ -2778,15 +2811,14 @@ class MainWindow(QMainWindow):
         self.mmu_ssh_connect_button.setEnabled(True)
         self.mmu_ssh_disconnect_button.setEnabled(False)
 
-    def _close_local_process(self) -> None:
-        """Close a local fallback process if one exists."""
-        process = getattr(self, "_local_process", None)
-        if process is None:
-            return
-        if process.state() != QProcess.ProcessState.NotRunning:
-            process.kill()
-            process.waitForFinished(1000)
-        self._local_process = None
+    def _close_direct_mmu_ssh(self) -> None:
+        self._direct_mmu_timer.stop()
+        if self._direct_mmu_shell is not None:
+            self._direct_mmu_shell.close()
+            self._direct_mmu_shell = None
+        if self._direct_mmu_manager is not None:
+            self._direct_mmu_manager.disconnect()
+            self._direct_mmu_manager = None
 
     def _close_sftp_shell(self) -> None:
         self._sftp_timer.stop()
@@ -2859,8 +2891,7 @@ class MainWindow(QMainWindow):
         return bool(
             (self._shell is not None and self._shell.is_open)
             or (self._sftp_shell is not None and self._sftp_shell.is_open)
-            or (self._local_process is not None
-                and self._local_process.state() != QProcess.ProcessState.NotRunning)
+            or (self._direct_mmu_shell is not None and self._direct_mmu_shell.is_open)
             or (self._automation_runner is not None and self._automation_runner.is_active)
         )
 
@@ -2875,7 +2906,7 @@ class MainWindow(QMainWindow):
             timer.stop()
         if self._automation_runner is not None and self._automation_runner.is_active:
             self._stop_automation()
-        self._close_local_process()
+        self._close_direct_mmu_ssh()
         self._shell_timer.stop()
         self._close_sftp_shell()
         self._close_shell()
