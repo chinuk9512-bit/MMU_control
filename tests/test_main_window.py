@@ -1784,19 +1784,51 @@ class MainWindowTest(unittest.TestCase):
         self.assertFalse(window._mmu_ssh_auth_timeout_timer.isActive())
         self.assertEqual(window.board_status_label.text(), "MMU: SSH disconnected")
 
-    def test_mmu_ssh_uses_local_process_without_server_connection(self) -> None:
-        """SSH Connect starts a direct local Client SSH session when disconnected."""
+    def test_mmu_ssh_connects_directly_without_server_connection(self) -> None:
         window = self.create_window()
         window.board_ip_input.setText("192.168.0.10")
         window.board_username_input.setText("root")
-        start_local = Mock()
-        window._start_local_mmu_ssh = start_local
+        window.board_password_input.setText("client-password")
+        window.board_ssh_port_input.setValue(2222)
+        direct = Mock(wraps=FakeSSHManager())
+        direct.connect = Mock()
 
-        window.mmu_ssh_connect_button.click()
+        with patch("mmu_control.ui.main_window.SSHManager", return_value=direct):
+            window.mmu_ssh_connect_button.click()
 
-        start_local.assert_called_once_with("ssh root@192.168.0.10 -p 22")
+        direct.connect.assert_called_once_with(
+            SSHSettings("192.168.0.10", 2222, "root", "client-password"),
+            bound_session_timeouts=True,
+            confirm_unknown_hosts=True,
+            approved_host_key=None,
+        )
+        self.assertTrue(window.terminal_widget.is_interactive_mode)
+        self.assertTrue(window.has_active_session)
+        self.assertFalse(window.connect_button.isEnabled())
         self.assertFalse(window.refresh_usb_button.isEnabled())
         self.assertFalse(window.open_minicom_button.isEnabled())
+        window._send_terminal_raw("status\r")
+        self.assertEqual(window._direct_mmu_shell.sent, ["status\r"])
+        window.mmu_ssh_disconnect_button.click()
+        direct.disconnect.assert_called_once()
+        self.assertFalse(window.terminal_widget.is_interactive_mode)
+        self.assertTrue(window.connect_button.isEnabled())
+
+    def test_direct_mmu_ssh_shell_open_failure_restores_buttons(self) -> None:
+        window = self.create_window()
+        window.board_ip_input.setText("192.168.0.10")
+        window.board_username_input.setText("root")
+        direct = Mock()
+        direct.open_shell.side_effect = RuntimeError("shell unavailable")
+
+        with patch("mmu_control.ui.main_window.SSHManager", return_value=direct):
+            window.mmu_ssh_connect_button.click()
+
+        direct.disconnect.assert_called_once()
+        self.assertIn("shell unavailable", window.terminal_widget.toPlainText())
+        self.assertTrue(window.mmu_ssh_connect_button.isEnabled())
+        self.assertTrue(window.connect_button.isEnabled())
+        self.assertFalse(window.mmu_ssh_disconnect_button.isEnabled())
 
     def test_disconnected_state_keeps_local_mmu_ssh_available(self) -> None:
         """Disconnecting from the server still permits direct local Client SSH."""

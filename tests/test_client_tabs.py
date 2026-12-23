@@ -249,25 +249,21 @@ def test_real_worker_prevents_close_until_its_callback_completes(window, app):
     assert window.client_tabs.widget(0) is not session
 
 
-def test_local_process_is_killed_only_for_closed_client(window):
-    import sys
-    from PySide6.QtCore import QProcess
+def test_direct_ssh_session_is_closed_only_for_closed_client(window):
     first = window.client_tabs.widget(0)
-    second = window.add_client("Other process")
-    processes = []
-    try:
-        for session in (first, second):
-            process = QProcess(session)
-            process.start(sys.executable, ["-c", "import time; time.sleep(60)"])
-            assert process.waitForStarted(1000)
-            session._local_process = process
-            processes.append(process)
-        with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
-            window.close_client(0)
-        assert processes[0].state() == QProcess.ProcessState.NotRunning
-        assert processes[1].state() == QProcess.ProcessState.Running
-    finally:
-        second._close_local_process()
+    second = window.add_client("Other connection")
+    first_shell, second_shell = Shell(), Shell()
+    first_manager, second_manager = Manager(), Manager()
+    first._direct_mmu_shell, first._direct_mmu_manager = first_shell, first_manager
+    second._direct_mmu_shell, second._direct_mmu_manager = second_shell, second_manager
+
+    with patch.object(QMessageBox, "question", return_value=QMessageBox.StandardButton.Yes):
+        window.close_client(0)
+
+    assert not first_shell.is_open
+    assert first_manager.disconnected
+    assert second_shell.is_open
+    assert not second_manager.disconnected
 
 
 def test_cancelling_application_close_preserves_every_connected_client(window):

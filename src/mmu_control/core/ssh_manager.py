@@ -15,6 +15,27 @@ class SSHConnectionError(RuntimeError):
     """Raised when an SSH operation cannot be completed."""
 
 
+class SSHHostKeyConfirmation(SSHConnectionError):
+    """An unrecognized host key that requires user confirmation."""
+
+    def __init__(self, hostname: str, key: paramiko.PKey) -> None:
+        super().__init__(f"Unrecognized SSH host key for {hostname}")
+        self.hostname = hostname
+        self.key = key
+
+
+class _ConfirmUnknownHostKey(paramiko.MissingHostKeyPolicy):
+    def __init__(self, approved: SSHHostKeyConfirmation | None) -> None:
+        self._approved = approved
+
+    def missing_host_key(self, client: paramiko.SSHClient, hostname: str, key: paramiko.PKey) -> None:
+        if self._approved is not None and self._approved.hostname == hostname:
+            if self._approved.key != key:
+                raise SSHConnectionError(f"SSH host key changed for {hostname}")
+            return
+        raise SSHHostKeyConfirmation(hostname, key)
+
+
 class SSHManager:
     """Manage SSH client connection lifecycle."""
 
@@ -39,15 +60,33 @@ class SSHManager:
         transport = self._client.get_transport()
         return bool(transport and transport.is_active())
 
-    def connect(self, settings: SSHSettings, timeout_seconds: float = 10.0) -> None:
+    def connect(
+        self,
+        settings: SSHSettings,
+        timeout_seconds: float = 10.0,
+        *,
+        bound_session_timeouts: bool = False,
+        confirm_unknown_hosts: bool = False,
+        approved_host_key: SSHHostKeyConfirmation | None = None,
+    ) -> None:
         """Connect to the configured SSH server."""
         self._validate_settings(settings)
         self.disconnect()
 
         client = self._client_factory()
-        client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        session_timeouts = {}
+        if bound_session_timeouts:
+            session_timeouts = dict(
+                banner_timeout=timeout_seconds,
+                auth_timeout=timeout_seconds,
+                channel_timeout=timeout_seconds,
+            )
+        policy = _ConfirmUnknownHostKey(approved_host_key) if confirm_unknown_hosts else paramiko.AutoAddPolicy()
+        client.set_missing_host_key_policy(policy)
 
         try:
+            if confirm_unknown_hosts:
+                client.load_system_host_keys()
             client.connect(
                 hostname=settings.host,
                 port=settings.port,
@@ -56,7 +95,14 @@ class SSHManager:
                 timeout=timeout_seconds,
                 look_for_keys=False,
                 allow_agent=False,
+                **session_timeouts,
             )
+        except SSHConnectionError:
+            client.close()
+            raise
+        except paramiko.BadHostKeyException as exc:
+            client.close()
+            raise SSHConnectionError(f"SSH host key changed for {settings.host}") from exc
         except Exception as exc:
             client.close()
             raise SSHConnectionError(f"Failed to connect to {settings.host}:{settings.port}") from exc
