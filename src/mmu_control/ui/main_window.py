@@ -43,6 +43,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QTreeWidget,
     QTreeWidgetItem,
+    QTreeWidgetItemIterator,
     QMainWindow,
     QMessageBox,
     QPushButton,
@@ -1886,7 +1887,32 @@ class MainWindow(QMainWindow):
         self._command_folders = dict(collection.folders or {})
         self._refresh_command_set_list()
 
-    def _refresh_command_set_list(self, selected_name: str | None = None) -> None:
+    @staticmethod
+    def _folder_expansion(tree: QTreeWidget) -> dict[str, bool]:
+        expanded = {}
+        iterator = QTreeWidgetItemIterator(tree)
+        while (item := iterator.value()) is not None:
+            data = item.data(0, Qt.ItemDataRole.UserRole)
+            if isinstance(data, tuple) and data[0] == "folder":
+                expanded[data[1]] = item.isExpanded()
+            iterator += 1
+        return expanded
+
+    @staticmethod
+    def _reveal_selected_tree_item(tree: QTreeWidget) -> None:
+        item = tree.currentItem()
+        if item is None:
+            return
+        parent = item.parent()
+        while parent is not None:
+            parent.setExpanded(True)
+            parent = parent.parent()
+        tree.scrollToItem(item)
+
+    def _refresh_command_set_list(
+        self, selected_name: str | None = None, *, reveal_selected: bool = False
+    ) -> None:
+        expanded = self._folder_expansion(self.command_set_list)
         self.command_set_list.clear()
         items: dict[str, QTreeWidgetItem] = {"": self.command_set_list.invisibleRootItem()}
         for path, folder in sorted(self._command_folders.items(), key=lambda item: item[0]):
@@ -1900,7 +1926,10 @@ class MainWindow(QMainWindow):
             item.setData(0, Qt.ItemDataRole.UserRole, ("group", name))
             if selected_name == name:
                 self.command_set_list.setCurrentItem(item)
-        self.command_set_list.expandAll()
+        for path in self._command_folders:
+            items[path].setExpanded(expanded.get(path, True))
+        if reveal_selected:
+            self._reveal_selected_tree_item(self.command_set_list)
         if self.command_set_list.currentItem() is None and self.command_set_list.topLevelItemCount():
             self.command_set_list.setCurrentItem(self.command_set_list.topLevelItem(0))
         if self.command_set_list.currentItem() is None:
@@ -2090,9 +2119,11 @@ class MainWindow(QMainWindow):
         return [VariableResolver.resolve(command, variables) for command in commands]
 
     def _save_command_set(self, command_set: CommandSet) -> None:
+        name = command_set.name.strip()
+        is_new = name not in self._command_sets
         collection = self._command_set_store.upsert(command_set)
         self._command_sets, self._command_folders = dict(collection.command_sets or {}), dict(collection.folders or {})
-        self._refresh_command_set_list(command_set.name.strip())
+        self._refresh_command_set_list(name, reveal_selected=is_new)
 
     def _move_command_set(self, name: str, parent_path: str) -> None:
         """Move a command set when it is dropped on a command folder."""
@@ -2166,7 +2197,10 @@ class MainWindow(QMainWindow):
             self.terminal_widget.write_output(f"Could not load automation scenarios: {exc}")
         self._refresh_automation_list()
 
-    def _refresh_automation_list(self, selected_name: str | None = None) -> None:
+    def _refresh_automation_list(
+        self, selected_name: str | None = None, *, reveal_selected: bool = False
+    ) -> None:
+        expanded = self._folder_expansion(self.automation_list)
         self.automation_list.clear()
         items: dict[str, QTreeWidgetItem] = {"": self.automation_list.invisibleRootItem()}
         for path, folder in sorted(self._automation_folders.items()):
@@ -2178,7 +2212,10 @@ class MainWindow(QMainWindow):
             item.setData(0, Qt.ItemDataRole.UserRole, ("scenario", name))
             if name == selected_name:
                 self.automation_list.setCurrentItem(item)
-        self.automation_list.expandAll()
+        for path in self._automation_folders:
+            items[path].setExpanded(expanded.get(path, True))
+        if reveal_selected:
+            self._reveal_selected_tree_item(self.automation_list)
         if self.automation_list.currentItem() is None and self.automation_list.count():
             self.automation_list.setCurrentRow(0)
         self._set_automation_actions_enabled(self.automation_list.currentItem() is not None)
@@ -2395,6 +2432,7 @@ class MainWindow(QMainWindow):
 
     def _save_automation_scenario(self, scenario: AutomationScenario) -> bool:
         """Persist a scenario, leaving the displayed scenarios unchanged on failure."""
+        is_new = scenario.name not in self._automation_scenarios
         try:
             collection = self._automation_store.upsert(scenario)
         except Exception as exc:
@@ -2402,7 +2440,7 @@ class MainWindow(QMainWindow):
             return False
         self._automation_scenarios = dict(collection.scenarios)
         self._automation_folders = dict(collection.folders)
-        self._refresh_automation_list(scenario.name)
+        self._refresh_automation_list(scenario.name, reveal_selected=is_new)
         return True
 
     def _create_automation_folder(self) -> None:
