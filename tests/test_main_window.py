@@ -807,19 +807,34 @@ class MainWindowTest(unittest.TestCase):
         window._run_current_command_line()
         self.assertEqual(manager.shell.sent, [])
 
-    def test_command_set_selection_resets_run_line_cursor(self) -> None:
-        """Selecting another command set resets its command cursor to line one."""
+    def test_command_set_selection_restores_each_groups_next_run_line(self) -> None:
         store = CommandSetStore(Path(self.temp_dir.name) / "command_sets.json")
-        store.upsert(CommandSet(name="A", commands="a1\na2"))
+        store.create_folder("Folder")
+        store.upsert(CommandSet(name="A", commands="a1\n\na3"))
         store.upsert(CommandSet(name="B", commands="b1\nb2"))
         window = self.create_window(command_set_store=store)
-        cursor = window.command_set_output.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-        window.command_set_output.setTextCursor(cursor)
+        shell = FakeShell()
+        window._shell = shell
+        tree = window.command_set_list
+        folder, group_a, group_b = (tree.topLevelItem(index) for index in range(3))
 
-        window.command_set_list.setCurrentItem(window.command_set_list.topLevelItem(1))
+        tree.setCurrentItem(group_a)
+        window.run_command_line_button.click()
+        tree.setCurrentItem(group_b)
+        self.assertEqual(window.command_set_output.textCursor().blockNumber(), 0)
+        window.run_command_line_button.click()
+        tree.setCurrentItem(folder)
 
-        self.assertEqual(window.command_set_output.toPlainText(), "b1\nb2")
+        tree.setCurrentItem(group_a)
+        self.assertEqual(window.command_set_output.textCursor().blockNumber(), 1)
+        selections = window.command_set_output.extraSelections()
+        self.assertEqual(selections[0].cursor.blockNumber(), 1)
+        window.run_command_line_button.click()
+        tree.setCurrentItem(group_b)
+        window.run_command_line_button.click()
+        self.assertEqual(shell.sent, ["a1", "b1", "", "b2"])
+
+        window._save_command_set(CommandSet(name="A", commands="updated\na2"))
         self.assertEqual(window.command_set_output.textCursor().blockNumber(), 0)
 
     def test_new_automation_button_opens_editor_and_saves_scenario(self) -> None:
