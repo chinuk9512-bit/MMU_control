@@ -516,6 +516,7 @@ class MainWindow(QMainWindow):
         self._power_supply_manager = PowerSupplyManager()
         self._settings = AppSettings()
         self._command_sets: dict[str, CommandSet] = {}
+        self._command_line_positions: dict[str, tuple[str, int]] = {}
         self._command_folders: dict[str, CommandFolder] = {}
         self._automation_scenarios: dict[str, AutomationScenario] = {}
         self._automation_folders = {}
@@ -1912,6 +1913,11 @@ class MainWindow(QMainWindow):
     def _refresh_command_set_list(
         self, selected_name: str | None = None, *, reveal_selected: bool = False
     ) -> None:
+        self._command_line_positions = {
+            name: (commands, position)
+            for name, (commands, position) in self._command_line_positions.items()
+            if name in self._command_sets and self._command_sets[name].commands == commands
+        }
         expanded = self._folder_expansion(self.command_set_list)
         self.command_set_list.clear()
         items: dict[str, QTreeWidgetItem] = {"": self.command_set_list.invisibleRootItem()}
@@ -2012,7 +2018,8 @@ class MainWindow(QMainWindow):
 
         Blank lines are sent as Enter and advance like any other physical line.
         """
-        if self._selected_command_set() is None:
+        command_set = self._selected_command_set()
+        if command_set is None:
             return
         if self._shell is None or not self._shell.is_open:
             self.terminal_widget.write_output("Not connected to an SSH shell.")
@@ -2030,6 +2037,7 @@ class MainWindow(QMainWindow):
         self._shell.send_line(command)
         if not cursor.movePosition(QTextCursor.MoveOperation.NextBlock):
             cursor.movePosition(QTextCursor.MoveOperation.End)
+        self._command_line_positions[command_set.name] = (command_set.commands, cursor.position())
         self.command_set_output.setTextCursor(cursor)
         self._highlight_current_command_line()
         self.command_set_output.ensureCursorVisible()
@@ -2165,7 +2173,8 @@ class MainWindow(QMainWindow):
         self.command_set_details_label.setText(details)
         self.command_set_output.setPlainText(command_set.commands)
         cursor = self.command_set_output.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.Start)
+        progress = self._command_line_positions.get(command_set.name)
+        cursor.setPosition(progress[1] if progress is not None else 0)
         self.command_set_output.setTextCursor(cursor)
         self._highlight_current_command_line()
         self.command_set_output.ensureCursorVisible()
