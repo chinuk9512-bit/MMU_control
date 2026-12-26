@@ -523,6 +523,7 @@ class MainWindow(QMainWindow):
         self._automation_runner: AutomationRunner | None = None
         self._automation_terminal: AutomationTerminal | None = None
         self._automation_progress: dict[str, AutomationProgressSnapshot] = {}
+        self._automation_progress_view: tuple[str, int, str] | None = None
         self._automation_file_check_due = 0.0
         self._shell: InteractiveShell | None = None
         self._ssh_connecting = False
@@ -2244,6 +2245,7 @@ class MainWindow(QMainWindow):
         scenario = self._selected_automation_scenario()
         if scenario is None:
             self.automation_output.clear()
+            self._automation_progress_view = None
             self.automation_start_step_input.clear()
             self._set_automation_actions_enabled(False)
             self.delete_automation_button.setEnabled(self._selected_automation_folder_path() is not None)
@@ -2268,10 +2270,6 @@ class MainWindow(QMainWindow):
 
     def _render_automation_progress(self, scenario: AutomationScenario) -> None:
         """Render scenario steps and its most recently observed progress."""
-        vertical_scroll_bar = self.automation_output.verticalScrollBar()
-        horizontal_scroll_bar = self.automation_output.horizontalScrollBar()
-        vertical_scroll_position = vertical_scroll_bar.value()
-        horizontal_scroll_position = horizontal_scroll_bar.value()
         runner = self._automation_runner
         active_scenario = runner.scenario if runner is not None else None
         is_running_scenario = active_scenario is not None and active_scenario.name == scenario.name
@@ -2316,15 +2314,50 @@ class MainWindow(QMainWindow):
             if snapshot is not None and snapshot.terminal_display_name
             else self._active_automation_terminal_display_name()
         )
-        self.automation_output.setPlainText(
+        header = (
             f"Name: {scenario.name}\nConsole: {terminal_name}\nDescription: {scenario.description}\n\n"
-            f"Execution progress: {progress}\n\n" + "\n".join(step_lines)
+            f"Execution progress: {progress}\n\n"
         )
-        # This view is refreshed on every automation poll.  Replacing its text
-        # moves both scroll bars to the origin, so restore the user's viewport
-        # after the progress markers have been updated.
-        vertical_scroll_bar.setValue(vertical_scroll_position)
-        horizontal_scroll_bar.setValue(horizontal_scroll_position)
+        self._update_automation_progress_view(scenario.name, header, "\n".join(step_lines))
+
+    def _update_automation_progress_view(self, name: str, header: str, steps: str) -> None:
+        view = self.automation_output
+        text = header + steps
+        first_step_block = header.count("\n")
+        previous = self._automation_progress_view
+        current = (name, first_step_block, text)
+        if current == previous:
+            return
+        self._automation_progress_view = current
+
+        top_block = 0
+        wrapped_line = 0
+        horizontal_position = 0
+        if previous is not None and previous[0] == name:
+            block = view.firstVisibleBlock()
+            top_block = block.blockNumber()
+            wrapped_line = max(0, view.verticalScrollBar().value() - block.firstLineNumber())
+            # Step paragraphs keep their relative positions when the header
+            # gains or loses paragraphs during a status transition.
+            if top_block >= previous[1]:
+                top_block += first_step_block - previous[1]
+            else:
+                top_block = min(top_block, first_step_block - 1)
+            horizontal_position = view.horizontalScrollBar().value()
+
+        view.setPlainText(text)
+        if top_block > 0 or wrapped_line > 0:
+            document = view.document()
+            target = document.findBlockByNumber(min(top_block, document.blockCount() - 1))
+            # QPlainTextEdit lays out offscreen paragraphs on demand. Resolve
+            # their wrapped lines before mapping the anchor to a slider value.
+            block = document.firstBlock()
+            while block.isValid():
+                view.blockBoundingRect(block)
+                block = block.next()
+            wrapped_line = min(wrapped_line, target.layout().lineCount() - 1)
+            view.verticalScrollBar().setValue(target.firstLineNumber() + wrapped_line)
+        view.horizontalScrollBar().setValue(horizontal_position)
 
     def _remember_automation_progress(self) -> None:
         """Keep progress visible after the user selects another scenario."""

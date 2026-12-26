@@ -21,6 +21,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import (
     QApplication,
     QAbstractItemView,
+    QAbstractSlider,
     QDialog,
     QLineEdit,
     QMessageBox,
@@ -1040,6 +1041,46 @@ class MainWindowTest(unittest.TestCase):
         window._update_automation_status()
 
         self.assertEqual(scroll_bar.value(), user_position)
+
+    def test_scenario_progress_preserves_a_wrapped_line_across_updates(self) -> None:
+        window = self.create_window()
+        view = window.automation_output
+        view.setFixedSize(240, 125)
+        window.workspace_tabs.widget(0).findChild(QTabWidget).setCurrentIndex(1)
+        window.show()
+        self.app.processEvents()
+        header = "Execution progress: Running step 13\n\n"
+        steps = "\n".join(f"{index}. " + "long scenario step description " * 3 for index in range(1, 21))
+        window._update_automation_progress_view("scenario", header, steps)
+        self.app.processEvents()
+        scroll_bar = view.verticalScrollBar()
+        scroll_bar.setValue(scroll_bar.maximum() - 2)
+        scroll_bar.triggerAction(QAbstractSlider.SliderAction.SliderSingleStepAdd)
+        position = scroll_bar.value()
+        self.assertLess(position, scroll_bar.maximum())
+        changes = []
+        scroll_bar.valueChanged.connect(changes.append)
+
+        window._update_automation_progress_view("scenario", header, steps)
+
+        self.assertEqual(scroll_bar.value(), position)
+        self.assertEqual(changes, [])
+
+        for value in range(position - 5, position):
+            scroll_bar.setValue(value)
+            if view.contentOffset().y() < 0:
+                break
+        top_block = view.firstVisibleBlock()
+        self.assertLess(view.contentOffset().y(), 0)
+        self.assertGreater(top_block.layout().lineCount(), 1)
+        anchor = (top_block.text(), view.contentOffset().y())
+
+        window._update_automation_progress_view(
+            "scenario", "Execution progress: Running step 14\nAdditional detail\n\n", steps
+        )
+        self.app.processEvents()
+
+        self.assertEqual((view.firstVisibleBlock().text(), view.contentOffset().y()), anchor)
 
     def test_run_automation_can_start_at_the_selected_step(self) -> None:
         manager = FakeSSHManager()
