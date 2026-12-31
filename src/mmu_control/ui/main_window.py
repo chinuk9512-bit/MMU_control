@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import os
 import posixpath
@@ -69,6 +70,7 @@ from mmu_control.core.automation_runner import AutomationRunner, AutomationStatu
 from mmu_control.core.automation_terminal import AutomationTerminal, AutomationTerminalCapability
 from mmu_control.core.interactive_shell import InteractiveShell
 from mmu_control.core.minicom_manager import MinicomError, MinicomManager
+from mmu_control.core.path_completion import PathCompletion, prompt_directory
 from mmu_control.core.power_supply_manager import PowerSupplyCommandError, PowerSupplyManager
 from mmu_control.core.sftp_manager import SFTPError, SFTPManager
 from mmu_control.core.ssh_manager import SSHHostKeyConfirmation, SSHManager
@@ -556,6 +558,8 @@ class MainWindow(QMainWindow):
         self._interactive_program = ""
         self._local_cwd = os.getcwd()
         self._server_sftp_directory = os.path.expanduser("~")
+        self._ssh_home: str | None = None
+        self._path_completion_pending = False
         self._mmu_sftp_directory = "/tmp"
         self._closing = False
         self.setWindowTitle("MMU Control")
@@ -598,6 +602,7 @@ class MainWindow(QMainWindow):
         self.disconnect_button.clicked.connect(self._disconnect_ssh)
         self.terminal_widget.commandSubmitted.connect(self._send_terminal_command)
         self.terminal_widget.rawInput.connect(self._send_terminal_raw)
+        self.terminal_widget.pathCompletionRequested.connect(self._complete_server_path)
         self.new_command_button.clicked.connect(self._create_command_set)
         self.new_folder_button.clicked.connect(self._create_command_folder)
         self.edit_command_button.clicked.connect(self._edit_command_set)
@@ -833,6 +838,7 @@ class MainWindow(QMainWindow):
         self._leave_interactive_mode()
         self._clear_terminal_display(clear_history=True)
         self.terminal_widget.set_prompt("")
+        self.terminal_widget.path_completion_enabled = True
         self.connect_button.setEnabled(False)
         self.disconnect_button.setEnabled(True)
         self.open_sftp_button.setEnabled(True)
@@ -849,14 +855,63 @@ class MainWindow(QMainWindow):
 
     def _set_server_sftp_directory_to_home(self) -> None:
         """Use the Linux server user home directory as the server file-list root."""
+        self._ssh_home = None
         try:
             home = self._ssh_manager.execute_command("printf '%s\n' \"$HOME\"").strip().splitlines()[0]
         except Exception:
             return
         if home.startswith("/"):
+            self._ssh_home = home
             self._server_sftp_directory = home
             self.server_file_list.current_directory = home
             self.server_current_path_input.setText(home)
+
+    def _complete_server_path(self, line: str, cursor: int) -> None:
+        shell = self._shell
+        if (
+            shell is None or not shell.is_open or self._path_completion_pending
+            or self._mmu_ssh_session_active or self._minicom_session_active
+        ):
+            return
+        working_directory = prompt_directory(self._recent_automation_output)
+        completion = PathCompletion.from_input(line, cursor, working_directory, self._ssh_home)
+        if completion is None:
+            return
+        self._path_completion_pending = True
+
+        def handle_result(output: str) -> None:
+            self._path_completion_pending = False
+            if self._shell is not shell or working_directory != prompt_directory(self._recent_automation_output):
+                return
+            candidates = completion.candidates(output)
+            replacement = line[completion.start:cursor]
+            if candidates:
+                common = os.path.commonprefix(candidates)
+                if len(candidates) == 1 or common != completion.prefix:
+                    replacement = completion.quote_candidate(common)
+            terminal = self.terminal_widget
+            if not terminal.apply_path_completion(line, cursor, completion.start, replacement):
+                return
+            if len(candidates) > 1:
+                visible = "\n".join(candidates[:30])
+                if len(candidates) > 30:
+                    visible += f"\n… {len(candidates) - 30} more"
+                QToolTip.showText(
+                    terminal.viewport().mapToGlobal(terminal.cursorRect().bottomLeft()),
+                    f"<pre>{html.escape(visible)}</pre>",
+                    terminal,
+                )
+
+        def handle_error(_error: Exception) -> None:
+            self._path_completion_pending = False
+            if self._shell is shell:
+                self.statusBar().showMessage("Could not complete the remote path.", 3000)
+
+        self._task_runner.submit(
+            lambda: self._ssh_manager.execute_command(completion.listing_command(), timeout_seconds=3),
+            handle_result,
+            handle_error,
+        )
 
     def _send_terminal_command(self, command: str) -> None:
         if self._shell is None or not self._shell.is_open:
@@ -2951,6 +3006,7 @@ class MainWindow(QMainWindow):
 
     def _set_disconnected_state(self, status_message: str) -> None:
         self.terminal_widget.set_prompt(self._local_prompt())
+        self.terminal_widget.path_completion_enabled = False
         self._set_connection_busy(False)
         self.open_sftp_button.setEnabled(False)
         self.refresh_usb_button.setEnabled(False)

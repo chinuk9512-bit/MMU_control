@@ -257,6 +257,37 @@ class MainWindowTest(unittest.TestCase):
         self.addCleanup(window.close)
         return window
 
+    def test_terminal_tab_completes_remote_paths_without_submitting(self) -> None:
+        manager = FakeSSHManager()
+        window = self.create_window(ssh_manager=manager)
+        manager.shell.output = "\x1b[32muser@server:~/project$ \x1b[0m"
+        window._activate_shell(manager.shell)
+        terminal = window.terminal_widget
+        QTest.keyClicks(terminal, "cd Do")
+        with patch.object(manager, "execute_command", return_value="Documents\0d\0Document.log\0f\0") as listing:
+            QTest.keyClick(terminal, Qt.Key.Key_Tab)
+        self.assertIn("find -H /home/user/project/", listing.call_args.args[0])
+        self.assertTrue(terminal.toPlainText().endswith("cd Documents/"))
+        self.assertEqual(manager.shell.sent, [])
+        QTest.keyClick(terminal, Qt.Key.Key_Return)
+        self.assertEqual(manager.shell.sent, ["cd Documents/"])
+
+    def test_terminal_tab_shows_remote_candidates_at_an_absolute_path(self) -> None:
+        manager = FakeSSHManager()
+        window = self.create_window(ssh_manager=manager)
+        manager.shell.output = "$ "
+        window._activate_shell(manager.shell)
+        terminal = window.terminal_widget
+        QTest.keyClicks(terminal, "cat /var/log/ap")
+        with (
+            patch.object(manager, "execute_command", return_value="app-one\0f\0app-two\0f\0"),
+            patch("mmu_control.ui.main_window.QToolTip.showText") as tooltip,
+        ):
+            QTest.keyClick(terminal, Qt.Key.Key_Tab)
+        self.assertTrue(terminal.toPlainText().endswith("cat /var/log/app-"))
+        self.assertIn("app-one\napp-two", tooltip.call_args.args[1])
+        self.assertEqual(manager.shell.sent, [])
+
     def test_terminal_ssh_reuses_configured_port_and_password(self) -> None:
         manager = FakeSSHManager()
         window = self.create_window(ssh_manager=manager)

@@ -42,6 +42,7 @@ class TerminalWidget(QPlainTextEdit):
 
     commandSubmitted = Signal(str)
     rawInput = Signal(str)
+    pathCompletionRequested = Signal(str, int)
 
     def __init__(self, prompt: str = "$ ") -> None:
         super().__init__()
@@ -50,6 +51,7 @@ class TerminalWidget(QPlainTextEdit):
         self._history: list[str] = []
         self._history_index = 0
         self._interactive_mode = False
+        self.path_completion_enabled = False
         self._backspace_sequence = "\x7f"
         self._stream_filter = TerminalStreamFilter()
         self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
@@ -250,6 +252,10 @@ class TerminalWidget(QPlainTextEdit):
                 self.rawInput.emit(raw_input)
             return
 
+        if key == Qt.Key.Key_Tab and self.path_completion_enabled:
+            self.pathCompletionRequested.emit(self._buffer, self._buffer_cursor_index())
+            return
+
         if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
             self._submit_buffer()
             return
@@ -413,6 +419,20 @@ class TerminalWidget(QPlainTextEdit):
     def refresh_display(self) -> None:
         """Keep the cursor at the live command line."""
         self._move_cursor_to_end()
+
+    def apply_path_completion(
+        self, line: str, cursor: int, start: int, replacement: str
+    ) -> bool:
+        """Apply a result only if the original input and cursor still match."""
+        if (
+            self._interactive_mode or not self.path_completion_enabled
+            or self._buffer != line or self._buffer_cursor_index() != cursor
+        ):
+            return False
+        updated = line[:start] + replacement + line[cursor:]
+        if updated != line:
+            self._replace_buffer(updated, start + len(replacement))
+        return True
 
     def _replace_buffer(self, buffer: str, cursor_index: int | None = None) -> None:
         cursor = self._remove_live_input()
