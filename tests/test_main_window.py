@@ -711,6 +711,24 @@ class MainWindowTest(unittest.TestCase):
             self.assertEqual(tree.currentItem(), added)
             self.assertTrue(tree.topLevelItem(1).isExpanded())
 
+    def test_commands_history_recalls_resolved_run_and_run_line_commands(self) -> None:
+        store = CommandSetStore(Path(self.temp_dir.name) / "commands.json")
+        store.upsert(CommandSet(name="VLAN", commands="echo ${MMU_VLAN}\n\npwd"))
+        window = self.create_window(command_set_store=store)
+        window._shell = FakeShell()
+        window.board_vlan_input.setText("16")
+        window.run_command_set_button.click()
+        window.board_vlan_input.setText("32")
+        window.run_command_line_button.click()
+
+        terminal = window.terminal_widget
+        for command in ("echo 20", "pwd", "echo 10"):
+            QTest.keyClick(terminal, Qt.Key.Key_Up)
+            self.assertTrue(terminal.toPlainText().endswith(command))
+        QTest.keyClick(terminal, Qt.Key.Key_Down)
+        self.assertTrue(terminal.toPlainText().endswith("pwd"))
+        self.assertEqual(window._shell.sent, ["echo 10", "", "pwd", "echo 20"])
+
     def test_run_line_sends_physical_lines_in_order_and_advances_cursor(self) -> None:
         """Run Line sends one physical line per click and stops at document end."""
         manager = FakeSSHManager()
