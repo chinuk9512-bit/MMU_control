@@ -373,11 +373,15 @@ class TerminalWidget(QPlainTextEdit):
                 index + len(lines[-1]),
             )
 
-    def _submit_buffer(self) -> None:
-        command = self._buffer.rstrip("\r\n")
+    def record_command(self, command: str) -> None:
+        """Add a command to the session history without submitting terminal input."""
         if command:
             self._history.append(command)
         self._history_index = len(self._history)
+
+    def _submit_buffer(self) -> None:
+        command = self._buffer.rstrip("\r\n")
+        self.record_command(command)
         cursor = self.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         cursor.insertText("\n")

@@ -2012,6 +2012,7 @@ class MainWindow(QMainWindow):
             return
         for command in commands:
             self._shell.send_line(command)
+            self.terminal_widget.record_command(command)
         self.statusBar().showMessage(f"Commands sent from group '{command_set.name}'.")
 
     def _run_current_command_line(self) -> None:
@@ -2036,6 +2037,7 @@ class MainWindow(QMainWindow):
                 self.terminal_widget.write_output(f"Command variables error: {exc}")
                 return
         self._shell.send_line(command)
+        self.terminal_widget.record_command(command)
         if not cursor.movePosition(QTextCursor.MoveOperation.NextBlock):
             cursor.movePosition(QTextCursor.MoveOperation.End)
         self._command_line_positions[command_set.name] = (command_set.commands, cursor.position())
